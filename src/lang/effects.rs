@@ -119,9 +119,15 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "os.Stdout",
             "os.Stderr",
             "println(",
+            "print(",
             "log.Print",
             "log.Fatal",
             "log.Panic",
+            "slog.Info(",
+            "slog.Warn(",
+            "slog.Error(",
+            "slog.Debug(",
+            "slog.Log(",
         ],
         Lang::Java => &["System.out.", "System.err."],
         Lang::Kotlin => &["println(", "print(", "System.out.", "System.err."],
@@ -156,6 +162,7 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "out-host",
             "out-file",
             "[console]::",
+            "[system.console]::",
         ],
         // "FileHandle" is how a command line tool writes to standard output
         // and standard error; the recording keeps the return value only, so these print.
@@ -182,6 +189,10 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.hostname(",
             "os.tmpdir(",
             "os.userInfo(",
+            "process.pid",
+            "process.ppid",
+            "os.cpus(",
+            "os.availableParallelism(",
         ],
         Lang::Python => &[
             "os.environ",
@@ -299,7 +310,18 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Environment.Is64BitProcess",
             "Environment.GetLogicalDrives",
         ],
-        Lang::Powershell => &["$env:", "[environment]::", "get-location", "$pwd", "$home"],
+        Lang::Powershell => &[
+            "$env:",
+            "[environment]::",
+            "get-location",
+            "$pwd",
+            "$home",
+            "[system.environment]::",
+            "$pid",
+            "[system.io.path]::gettemppath(",
+            "[io.path]::gettemppath(",
+            "$pshome",
+        ],
         Lang::Swift => &[
             "ProcessInfo",
             "FileManager.default.currentDirectoryPath",
@@ -450,6 +472,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "DateTime.Today",
             "DateTimeOffset.Now",
             "DateTimeOffset.UtcNow",
+            // Also `GetLocalNow`, `GetTimestamp` and `LocalTimeZone`. A `TimeProvider`
+            // passed in as a parameter is not the singleton. The trailing dot is the member
+            // boundary: `TimeProvider.Systematic` is another member. `find` trims it from the
+            // reason, and `System.TimeProvider.System.` still matches.
+            "TimeProvider.System.",
             "Random",
             "Guid.NewGuid",
             // Also `Environment.TickCount64`.
@@ -720,6 +747,20 @@ fn interpolation_end(lang: Lang, quote: u8, b: &[u8], open: usize, at: usize) ->
         }
         Lang::Swift if quote == b'"' && rest.starts_with(b"\\(") => (at + 2, b')'),
         Lang::Powershell if quote == b'"' && rest.starts_with(b"$(") => (at + 2, b')'),
+        Lang::Powershell
+            if quote == b'"'
+                && rest.first() == Some(&b'$')
+                && rest
+                    .get(1)
+                    .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+                && (at == 0 || b[at - 1] != b'`') =>
+        {
+            let name = rest[1..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b':'))
+                .count();
+            return Some(at + 1 + name);
+        }
         _ => return None,
     };
     let open_bracket = if close == b'}' { b'{' } else { b'(' };
@@ -795,7 +836,15 @@ fn is_ident(c: char) -> bool {
 const NOW_WITHOUT_ARGUMENTS: &[&str] = &["Time.new"];
 
 /// Members whose name is exactly this much: a longer identifier names another property.
-const WHOLE_MEMBERS: &[&str] = &["FileHandle.standardOutput", "FileHandle.standardError"];
+const WHOLE_MEMBERS: &[&str] = &[
+    "FileHandle.standardOutput",
+    "FileHandle.standardError",
+    // `$pid` is not `$pidfile` (#1576).
+    "$pid",
+    // `process.pid` is not `process.pidfd` (#1565).
+    "process.pid",
+    "process.ppid",
+];
 
 /// Whether `rest`, the text right after such a call, passes it an argument: `(2000, 1, 1)`, or
 /// `2000, 1, 1` with no parentheses. `()`, `.year`, the end of the line and a keyword such as
@@ -853,8 +902,9 @@ fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item
         Some(stem) if !stem.is_empty() => (stem, true),
         _ => (needle, false),
     };
-    // These two name a property, so a longer member such as FileHandle.standardOutputEnabled
-    // is a different one and does not print. Other qualified needles are effects whatever
+    // These name a property or a variable, so a longer name such as
+    // FileHandle.standardOutputEnabled or $pidfile is a different one and does not count.
+    // Other qualified needles are effects whatever
     // follows them: Environment.TickCount64 still reads the clock.
     let whole = WHOLE_MEMBERS.contains(&needle);
     hay.match_indices(search).filter_map(move |(i, _)| {
@@ -864,8 +914,17 @@ fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item
         // `$request->date(` or `ops->time(` (#1397).
         // A spread (`[...Date()]`) is not a member access.
         let spread = hay[..i].ends_with("...");
+        // Ruby's `Kernel.rand` and `Kernel.puts` are the global calls, as `Kernel::` is (#1569).
+        let kernel = lang == Lang::Ruby
+            && hay[..i].strip_suffix("Kernel.").is_some_and(|head| {
+                !head
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| is_ident(c) || c == '.')
+            });
         let continues = (before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
             && !spread
+            && !kernel
             || after_member_operator(lang, &hay[..i]))
             && !after_system_namespace(&hay[..i], whole);
         let rest = &hay[i + search.len()..];
@@ -921,8 +980,9 @@ const SYSTEM_NAMESPACES: &[&str] = &["System.IO.", "System.Diagnostics.", "Syste
 /// else.
 fn after_system_namespace(before: &str, whole_member: bool) -> bool {
     // `System.` is a .NET namespace, and no .NET type owns a `standardOutput` member: every
-    // whole-member needle is Swift's `FileHandle`, so a user-defined `System.FileHandle` there
-    // must not slip past the left-boundary check just because of the prefix.
+    // whole-member needle is Swift's `FileHandle`, Node's `process` or PowerShell's `$pid`
+    // (which has no dot), so a user-defined `System.FileHandle` there must not slip past the
+    // left-boundary check just because of the prefix.
     if whole_member {
         return false;
     }
@@ -1541,31 +1601,36 @@ fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Optio
     } else {
         &code
     };
-    for p in prints(lang) {
-        // What `record` captures is not a reason: standard output, for a function of a language
-        // that observes it.
-        if observed
-            && stdout_printers(lang).contains(p)
-            && find_all(lang, hay, p).all(|at| !writes_elsewhere(lang, call_text(hay, at)))
-        {
-            continue;
-        }
-        if find_all(lang, hay, p).next().is_some() {
-            return Some(format!(
-                "prints (`{}`): the recording only compares return values, not output",
-                p.trim_end_matches(['(', ' ', '.'])
-            ));
-        }
-    }
-    // POSIX `write` prints only to standard output or error: `write(fd, ...)` may be a file.
-    if lang == Lang::C
-        && find_all(lang, hay, "write(").any(|at| writes_to_console(call_text(hay, at)))
-    {
-        return Some(
-            "prints (`write`): the recording only compares return values, not output".into(),
-        );
-    }
-    None
+    unobserved_print(lang, hay, observed)
+        .map(|p| format!("prints (`{p}`): the recording only compares return values, not output"))
+}
+
+fn unobserved_print(lang: Lang, hay: &str, observed: bool) -> Option<&'static str> {
+    prints(lang)
+        .iter()
+        .copied()
+        .find(|p| {
+            let mut calls = find_all(lang, hay, p);
+            if observed && stdout_printers(lang).contains(p) {
+                calls.any(|at| writes_elsewhere(lang, call_text(hay, at)))
+            } else {
+                calls.next().is_some()
+            }
+        })
+        .map(|p| p.trim_end_matches(['(', ' ', '.']))
+        .or_else(|| {
+            // POSIX `write` may write to a file, so check the descriptor.
+            (lang == Lang::C
+                && find_all(lang, hay, "write(").any(|at| writes_to_console(call_text(hay, at))))
+            .then_some("write")
+        })
+}
+
+pub(super) fn c_output_name(name: &str) -> bool {
+    name == "write"
+        || prints(Lang::C)
+            .iter()
+            .any(|needle| call_name(needle) == name)
 }
 
 /// Whether a C `write(...)` call's first argument is standard output or error.
@@ -1575,7 +1640,11 @@ fn writes_to_console(call: &str) -> bool {
         .and_then(call_args)
         .and_then(|args| args.split(',').next())
         .map(str::trim);
-    matches!(fd, Some("1" | "2" | "STDOUT_FILENO" | "STDERR_FILENO"))
+    fd.is_some_and(is_console_descriptor)
+}
+
+pub(super) fn is_console_descriptor(fd: &str) -> bool {
+    matches!(fd, "1" | "2" | "STDOUT_FILENO" | "STDERR_FILENO")
 }
 
 /// Adds the clock, randomness, environment and shared-state risks to a file's facts, by the
@@ -2040,6 +2109,17 @@ mod tests {
             .is_some()
         );
         assert!(reason(Lang::Go, &[], "func F() int { fmt.Println(1); return 2 }").is_some());
+        for code in [
+            "func F() int { print(1); return 2 }",
+            "func F() int { slog.Info(\"x\"); return 2 }",
+        ] {
+            assert!(reason(Lang::Go, &[], code).is_some(), "{code}");
+        }
+        assert_eq!(
+            find_all(Lang::Go, "fmt.Print(1); x.print(1); print(1)", "print(").count(),
+            1
+        );
+        assert!(reason(Lang::Go, &[], "func F() int { x.print(1); return 2 }").is_none());
         assert!(reason(Lang::Ruby, &[], "def f\n  puts 1\n  2\nend").is_some());
         assert!(reason(Lang::Php, &[], "function f() { echo 1; return 2; }").is_some());
         assert!(reason(Lang::Powershell, &[], "function F { Write-Host 1; 2 }").is_some());
@@ -2103,6 +2183,54 @@ mod tests {
     }
 
     #[test]
+    fn powershell_prints_through_a_type_literal_named_in_full() {
+        // `[System.Console]::WriteLine(1)` and `[Console]::WriteLine(1)` are the same call;
+        // `record` sees neither, so each one keeps the function in PowerShell.
+        for code in [
+            "function F { [Console]::WriteLine(1); 2 }",
+            "function F { [System.Console]::WriteLine(1); 2 }",
+            "function F { [SYSTEM.CONSOLE]::WriteLine(1); 2 }",
+        ] {
+            let why = reason(Lang::Powershell, &[], code)
+                .unwrap_or_else(|| panic!("`[console]::` prints: {code}"));
+            assert!(why.contains("prints"), "{code}: {why}");
+        }
+        // Another type whose name starts with the same letters, a string that names the call, a
+        // variable called `$System`, and an element of an array are not prints.
+        for code in [
+            "function F { [System.ConsoleColor]::Red; 2 }",
+            "function F { \"[System.Console]::WriteLine(1)\" ; 2 }",
+            "function F { $System = @{}; $System.Console; 2 }",
+            "function F { $a = @(1); $a[$System.Index]; 2 }",
+        ] {
+            assert!(reason(Lang::Powershell, &[], code).is_none(), "{code}");
+        }
+        // `[console]::` names every static member of the type, `ReadLine` included.
+        assert!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { [Console]::ReadLine(); 2 }"
+            )
+            .is_some(),
+            "`[console]::` errs toward keeping the function in PowerShell"
+        );
+        // Every other language reads its own spelling.
+        assert!(
+            reason(
+                Lang::Csharp,
+                &[],
+                "int F() { System.Console.Out.WriteLine(1); return 2; }"
+            )
+            .is_some()
+        );
+        assert!(
+            reason(Lang::Powershell, &[], "function F { Write-Host 1; 2 }").is_some(),
+            "the short cmdlets keep working"
+        );
+    }
+
+    #[test]
     fn csharp_observes_the_console_writer_but_not_the_raw_stdout_stream() {
         for captured in [
             "int F() { Console.Out.Write(1); return 2; }",
@@ -2143,6 +2271,12 @@ mod tests {
             (Lang::Python, "def f(x):\n    return os.cpu_count() * x"),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
+            (Lang::Ts, "function f(x){ return process.pid + x }"),
+            (Lang::Ts, "function f(x){ return os.cpus().length * x }"),
+            (
+                Lang::Ts,
+                "function f(x){ return os.availableParallelism() * x }",
+            ),
             (
                 Lang::Go,
                 "func F(x string) string { return os.Getenv(\"HOME\") + x }",
@@ -2223,6 +2357,16 @@ mod tests {
             ),
             (Lang::Powershell, "function F { param($X) $env:HOME + $X }"),
             (
+                Lang::Powershell,
+                "function F { param($X) [System.Environment]::GetEnvironmentVariable('HOME') + $X }",
+            ),
+            (Lang::Powershell, "function F { param($X) $X + $PID }"),
+            (Lang::Powershell, "function F { param($X) \"$X-$PID\" }"),
+            (
+                Lang::Powershell,
+                "function F { param($X) [IO.Path]::GetTempPath() + $X }",
+            ),
+            (
                 Lang::C,
                 "int f(int x) {\n    return getenv(\"HOME\") ? x : 0;\n}",
             ),
@@ -2246,6 +2390,29 @@ mod tests {
                 "{lang:?}: {why:?}"
             );
         }
+        // A longer name is another member or variable (#1576).
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { param($X) $PidFile + $X }"
+            ),
+            None
+        );
+        // An escaped `` `$PID `` in a string is text, not the variable.
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { param($X) \"$X-`$PID\" }"
+            ),
+            None
+        );
+        // A longer name is another member or variable (#1565).
+        assert_eq!(
+            reason(Lang::Ts, &[], "function f(x){ return process.pidfd + x }"),
+            None
+        );
         // The clock matters when nothing is passed: one recorded case is one moment.
         assert!(
             reason(
@@ -2271,13 +2438,18 @@ mod tests {
         for code in [
             "public static long Uptime() => Environment.TickCount64;",
             "public static long Stamp() => System.Diagnostics.Stopwatch.GetTimestamp();",
+            "public static long Now() => TimeProvider.System.GetUtcNow().ToUnixTimeSeconds();",
+            "public static long Now() => System.TimeProvider.System.GetUtcNow().ToUnixTimeSeconds();",
         ] {
             assert!(reason(Lang::Csharp, &[], code).is_some(), "{code}");
         }
-        // A member of something else that is not the `System` namespace is not the clock.
+        // A member of something else that is not the `System` namespace is not the clock, and
+        // neither is a `TimeProvider` passed in as a parameter.
         for code in [
             "public static long Ticks() => clock.DateTime.Now.Ticks;",
             "public static long Ticks() => MySystem.DateTime.Now.Ticks;",
+            "public static long Now(TimeProvider provider) => provider.GetUtcNow().ToUnixTimeSeconds();",
+            "public static long Now() => TimeProvider.Systematic.GetUtcNow().ToUnixTimeSeconds();",
         ] {
             assert_eq!(reason(Lang::Csharp, &[], code), None, "{code}");
         }
@@ -2334,6 +2506,28 @@ mod tests {
             observed(Lang::Ruby, &[], "def self.say\n  Kernel::puts(1)\nend\n").prints,
             "Kernel::puts prints"
         );
+        assert!(reason(Lang::Ruby, &[], "def self.roll\n  Kernel.rand(6)\nend\n").is_some());
+        assert!(
+            observed(Lang::Ruby, &[], "def self.say\n  Kernel.puts(1)\nend\n").prints,
+            "Kernel.puts prints"
+        );
+        assert!(
+            observed(
+                Lang::Ruby,
+                &[],
+                "def self.say(w)\n  Kernel.puts w\n  w\nend\n"
+            )
+            .prints,
+            "Kernel.puts w prints"
+        );
+        // Another receiver is still not the global call.
+        for code in [
+            "def self.roll(x)\n  x.rand(6)\nend\n",
+            "def self.roll\n  Foo.rand(6)\nend\n",
+            "def self.roll\n  MyKernel.rand(6)\nend\n",
+        ] {
+            assert_eq!(reason(Lang::Ruby, &[], code), None, "{code}");
+        }
         assert!(
             reason(
                 Lang::Swift,
@@ -2950,6 +3144,18 @@ function f(): string {
                 Risk::ClockAndRandom,
             ),
             (
+                Lang::Csharp,
+                "X.cs",
+                "class X { static long F() { return TimeProvider.System.GetUtcNow().ToUnixTimeSeconds(); } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
+                "X.cs",
+                "class X { static long F() { return System.TimeProvider.System.GetUtcNow().ToUnixTimeSeconds(); } }",
+                Risk::ClockAndRandom,
+            ),
+            (
                 Lang::Kotlin,
                 "X.kt",
                 "fun f(): String? = System.getenv(\"A\")\n",
@@ -3029,6 +3235,24 @@ function f(): string {
                 Lang::C,
                 "sched.c",
                 "long elapsed(const struct clock_ops *ops, long start) {\n    return ops->time(0) - start;\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
+                "X.cs",
+                "class X { static long F(TimeProvider provider) { return provider.GetUtcNow().ToUnixTimeSeconds(); } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
+                "X.cs",
+                "class X { static long F() { return MyTimeProvider.System.GetUtcNow().ToUnixTimeSeconds(); } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
+                "X.cs",
+                "class X { static long F() { return TimeProvider.Systematic.GetUtcNow().ToUnixTimeSeconds(); } }",
                 Risk::ClockAndRandom,
             ),
         ] {

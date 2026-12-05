@@ -4,6 +4,113 @@
 
 - Python bridge: float defaults written without a leading zero (`.5`, `-.5`) now become
   `0.5` and `-0.5` in PyO3 signatures, so the generated crate compiles (#1622).
+- The Port page no longer tells Java ports to use the generated `src/utf16.rs`: only a TS/JS unit
+  with string offsets gets one, and a Java port indexes through `encode_utf16()`. A test checks
+  that a Java crate gets no `src/utf16.rs` (#1660, #1706 by @iyazici00).
+- `app shadow --keep` names the repository in the `app record` command it prints for the kept
+  requests. Before, it printed `app record --inputs <file>`, which reads `.`, so run from any
+  folder but the repository root it was refused with "give the command that runs the original
+  after `--`" (#1702 by @XiaoBinGan).
+- `app replay --redact` hides the path of each distinct difference too, as `diff --redact` does.
+  Before, `groups[].path` in `--json` and the distinct differences in `replay-report.md` kept a
+  key such as an email address that the failures already hid (#1703 by @XiaoBinGan).
+- PowerShell: `[System.Console]::` counts as printing, like `[Console]::`, so `bridge` keeps a
+  function that writes through the full type name in PowerShell (#1694 by @XiaoBinGan).
+- `selftest --lang`: `--help` lists only `ts` and `python`, the languages with a built-in
+  original; the other values still fail with "no built-in original for ..." (#1304, #1704 by
+  @StatTark).
+- PowerShell: `[System.Environment]::`, `$PID`, `[System.IO.Path]::GetTempPath(`,
+  `[IO.Path]::GetTempPath(` and `$PSHOME` count as reading the environment, like `$env:` and
+  `[Environment]::`, so `bridge` keeps a function that uses one in PowerShell. `$PID` is read as
+  a whole variable, so `$PidFile` does not count (#1576, #1685 by @breachato).
+- TS/JS: `record` and `fuzz` generate byte arrays for a `Uint8Array` parameter. Before, they
+  passed general JSON values, so most cases only recorded the original throwing. A type of your own
+  named `Uint8Array` (a Python dataclass, say) keeps its own shape. For a `Uint8Array | null`
+  return, an effectful port, or one returning a native `Option` such as `Option<String>`, now gives
+  `null`, not `undefined` (#1663, #1701, #1708 by @AyhamJo7).
+- CLI: `-V --json` and `--json -V` now print the same version and schemas as `--version --json`
+  (#1664).
+- `map --write` (also with `--check`) refuses a folder with nothing to map (no source of a
+  supported language and nothing else to list) and exits 2, instead of creating
+  `rust/PORT_MAP.md` that holds only the "Nothing to map" line. A map written before is left as
+  it was, and the error says so (#1707 by @Plastic-time).
+- `--float-tolerance` compares a float with a whole value, which Python records as
+  `{"$float": "1.0"}`, like any other float. Before, `1.0` against `0.9999999999999999` failed
+  while `0.6000000000000001` against `0.6` passed (#1669).
+- `record --inputs` and `fuzz --generator` refuse a line with an integer that neither `i64` nor
+  `u64` holds, naming `{"$int": "digits"}` for Python and Ruby. Before, it was read as the nearest
+  float without a word, and the original's answer to that float was recorded (#1666).
+- Go: `record` keeps argument mutations and stdout from calls that panic, and `diff` checks
+  both even when the port also panics. Re-record older Go cases that include panics to capture
+  these effects (#1698).
+- Go: the built-in `print(` and `log/slog`'s top-level `slog.Info(`, `slog.Warn(`,
+  `slog.Error(`, `slog.Debug(` and `slog.Log(` count as printing, like `println(` and
+  `log.Print`, so `bridge` keeps a function that writes to standard error in Go (#1564).
+- TS/JS: `process.pid`, `process.ppid`, `os.cpus(` and `os.availableParallelism(` count as
+  reading the environment, like `os.hostname(`, so `bridge` keeps a function that uses one in
+  TypeScript. `process.pid` is read as a whole member, so `process.pidfd` does not count (#1565).
+- Ruby: `Kernel.rand(` and `Kernel.puts` count as the global calls, as `Kernel::rand(` and
+  `Kernel::puts` already did, so `bridge` keeps a function that rolls `Kernel.rand` in Ruby and
+  gives one that prints with `Kernel.puts` a `stdout` parameter. `x.rand(`, `Foo.rand(` and
+  `MyKernel.rand(` still do not count (#1569).
+- Java: a method that takes or returns `java.math.BigDecimal` or `BigInteger` still stays in Java,
+  but its reason now calls it an immutable JDK value, suggests a `public static` seam that takes and
+  returns its `toString()` text, and is no longer passed to its callers, so such a seam over money
+  code can be bridged. A method that also reads a singleton, a static field, the clock or the
+  default locale keeps that reason, and callers inherit it as before.
+- `obligations --write` (also with `--evidence`) refuses a folder where `analyze` finds no
+  source of a supported language and nothing is listed (no obligation, no open site), and exits
+  2, instead of creating `rust/OBLIGATIONS.json` with empty families in a docs folder or a
+  mistyped path. A ledger written before is left as it was, and the error says so. A language
+  given with `--lang` or in `rust/obligations-source.toml` is listed as before (#1740 by
+  @Plastic-time).
+- `spec check`: an approved case that was edited since its approval but still passes counts as
+  passing in "approved cases: N of M pass". Before, it counted in the total only, so the line named
+  a failure that no `failing` line showed (#1671 by @XiaoBinGan).
+- `report`: REPORT.md, `card.svg` and its `aria-label` all say "1 accepted as known difference"
+  for one accepted case, and REPORT.md notes "error messages not compared: N checked by class only"
+  when errors were matched on their class, as `diff` and `gate` already say (#1675 by @XiaoBinGan).
+- `profile`: a Python workload that ends with a non-zero `sys.exit` (a failed self-check, an
+  `argparse` error) stops with "the workload failed", like the other runners. `python -m cProfile`
+  swallowed the `SystemExit`, so the run was profiled as a success. `python3 -m module` workloads
+  still work (#1656, #1681 by @Sinfinal).
+- TS/JS: an unannotated parameter whose default is a signed number (`by = -1`, `delta = -0.5`,
+  `bias = +2`) is typed `number`, like `by = 1`. Before, it fell to `unknown`, the port took an
+  `Option<serde_json::Value>`, and `record` passed it strings, arrays and objects (#1658, #1700 by
+  @Sinfinal).
+- HTTP recordings can opt into response bindings: capture a generated resource ID and use it
+  in later request paths. Response references check that later requests reached the same resource;
+  replaying one flow case includes its preceding state changes. Existing recordings are unchanged
+  (#1299 by @shiroha777777).
+- MCP: `bridge`, `refresh` and `enable` are marked open-world (`openWorldHint: true`) with a note
+  saying what they run: `bridge` and `refresh` run rustfmt (and gofmt for a Go crate) on the
+  generated code, and `enable` runs cargo and loads the built module. A client that approves
+  closed-world or non-destructive tools on its own now asks before `bridge` and `refresh` too, as it
+  already did for `build` and `shadow`. The `go` description now says accepted known differences
+  stop it at `mismatch`, and that a parenthesised "(run `rust-anything record` first)" is what marks
+  a missing recording. `docs/tools.md` says the same (#1645 by @XiaoBinGan).
+- C bridge: the link note goes on with the crate folder's own separator, so an `--out` given as
+  `rust\add` or an extended-length `\\?\C:\...` path names files Windows can open (follow-up to
+  #1643).
+- `map` given a crate folder made by `bridge` maps the crate's repository, as `log` and `rules` do:
+  before, it mapped the generated crate, listed its `python/<name>_rs/` wrapper as a unit not
+  ported yet, and `--write` put a `rust/PORT_MAP.md` inside the crate. The MCP `map` tool does the
+  same (#1667, #1695 by @SPD-RYUK).
+- Docs: the Bench page says `bench` prints a slower port as "N.Nx slower" (each row and the overall
+  line) and that only `--json` keeps the raw ratio below 1 in `speedup`. The Bench table, the C, Go,
+  Java and TS/JS pages and the real-world results they quote use the same wording (#1668, #1696 by
+  @SPD-RYUK).
+- TS/JS shadow: the shadow module re-exports what it does not wrap (`export * from` each original
+  file), so an app importing an exported constant, type or interface through it keeps working. A
+  default export is re-exported too when one file of the unit has it; with several, none is, since
+  two would not load (#1629, #1697 by @cosmic399).
+- Skill: the Java notes (`languages/java.md`) add traps a port met: `Long.parseLong`,
+  `Character.digit` and `new BigDecimal(String)` take Unicode digits up to U+FFFF, `String.trim()`
+  and `Character.isWhitespace` leave out U+00A0, `split` drops trailing empty strings,
+  `Math.abs(Integer.MIN_VALUE)` stays negative, and `gate` has no held-out step for Java (#1678 by
+  default locale, or also takes or returns a project class, keeps that reason, and callers inherit
+  it as before; so does a `BigDecimal` imported from the project's own package (#1674, #1677 by
+  @bhesaniaaarish).
 - PHP: `realpath(`, `posix_getpid(`, `posix_getppid(`, `posix_getuid(`, `posix_geteuid(`,
   `posix_getgid(`, `posix_getlogin(`, `posix_uname(`, `getmygid(` and `date_default_timezone_get(`
   count as reading the environment, like `getmypid(` and `php_uname(`, so `bridge` keeps a function
@@ -32,6 +139,8 @@
   `<wchar.h>` prints (`wprintf`, `fwprintf`, `vwprintf`, `vfwprintf`, `putwchar`, `putwc`,
   `fputwc`, `fputws`) are seen as printing, so a function that calls them stays in C instead of
   being bridged. `write` to any other descriptor is not a print (#1582).
+- C exports that reach printing through same-file static helpers stay in C. The recording cannot
+  compare their output (#1640).
 - Python: `os.getlogin(`, `os.getuid(`, `os.getgid(`, `os.cpu_count(`,
   `multiprocessing.cpu_count(` and `platform.node(` count as reading the environment, like
   `getpass.getuser(`, `os.getpid(` and `socket.gethostname(`, so `bridge` keeps a function that
@@ -136,6 +245,9 @@
   such a function in C# and `analyze` lists it. A string or format with a date, and
   `DateTimeStyles.NoCurrentDateDefault`, still compute from their arguments, as in PowerShell
   (#1560 by @XiaoBinGan).
+- C#: `TimeProvider.System` counts as reading the clock, so `bridge` keeps a function that takes
+  nothing and calls `GetUtcNow`, `GetLocalNow`, `GetTimestamp` or `LocalTimeZone` on it, and
+  `analyze` lists it. A `TimeProvider` passed in as a parameter still does not count (#1575).
 - `gate`'s `error cases` line says what it counts and names it: "the 1 function that raises an
   error on purpose (`chunk`) has a recorded failing case", and up to three names, then "and N
   more", when there are several. It no longer reads as if only one function can fail next to a
@@ -259,6 +371,9 @@
   `<unit crate>` for a library. Before, it said only `rust-anything app wire`, which fails on its
   missing arguments. Both commands now come from one place, and on native Windows the server's route
   is double-quoted, so cmd also reads it as one argument (#1324, #1523 by @Plastic-time).
+- A test runs `app lift` on a relative folder, so the `app wire` command in its "no unit is wired
+  yet" blocker is checked to keep the folder as it was given on every system, not only where the
+  temporary folder's path differs from its canonical form (#1705 by @Plastic-time).
 - `enable`'s refusal when recorded cases differ names the crate in the command it points at
   (`` `rust-anything diff <crate>` shows them ``), and `gate`'s fix for a failed `ported` check
   names the crate's `src/port.rs` and `rust-anything gate <crate>`. Before, both left the crate
