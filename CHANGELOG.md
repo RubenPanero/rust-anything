@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Python bridge: float defaults written without a leading zero (`.5`, `-.5`) now become
+  `0.5` and `-0.5` in PyO3 signatures, so the generated crate compiles (#1622).
 - PHP: `realpath(`, `posix_getpid(`, `posix_getppid(`, `posix_getuid(`, `posix_geteuid(`,
   `posix_getgid(`, `posix_getlogin(`, `posix_uname(`, `getmygid(` and `date_default_timezone_get(`
   count as reading the environment, like `getmypid(` and `php_uname(`, so `bridge` keeps a function
