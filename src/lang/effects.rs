@@ -437,6 +437,10 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Dns.GetHostName(",
             "Process.GetCurrentProcess(",
             "Path.GetFullPath(",
+            // The path of the running program and its memory use right now (.NET 6), as
+            // Python's `sys.executable` and PHP's `memory_get_usage(` (#2230).
+            "Environment.ProcessPath",
+            "Environment.WorkingSet",
         ],
         Lang::Powershell => &[
             "$env:",
@@ -3417,6 +3421,14 @@ mod tests {
             (
                 Lang::Csharp,
                 "public static string F(string x) => System.AppDomain.CurrentDomain.FriendlyName + x;",
+            ),
+            (
+                Lang::Csharp,
+                "public static string F(string x) => Environment.ProcessPath + x;",
+            ),
+            (
+                Lang::Csharp,
+                "public static long F(long x) => System.Environment.WorkingSet + x;",
             ),
             (
                 Lang::Csharp,

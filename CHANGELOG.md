@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- C#: a function that reads `Environment.ProcessPath` or `Environment.WorkingSet` stays in C#, and
+  `analyze` lists it as reading shared state, like `Environment.CommandLine` already did. Before,
+  `bridge` scaffolded it and the recording held this machine's `dotnet` path or the driver's memory
+  use at that moment (#2230).
 - `enable` on a crate that was never recorded names the crate in its hint, ``run `rust-anything
   record rust/calc-rs` first``, as `gate`'s fix line does. `--json` still reports `not_recorded`
   (#2234).
