@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- PowerShell: a function that reads `$PSScriptRoot` or `$PSCommandPath` stays in PowerShell, and
+  `analyze` lists it as reading shared state, like `$PSHOME` already did. Both hold where the
+  module sits on this machine, so the recording held a path no other checkout has. They match as
+  whole names, so a `$PSScriptRootBackup` parameter is not taken for one (#2231).
 - C#: a function that reads `Environment.ProcessPath` or `Environment.WorkingSet` stays in C#, and
   `analyze` lists it as reading shared state, like `Environment.CommandLine` already did. Before,
   `bridge` scaffolded it and the recording held this machine's `dotnet` path or the driver's memory
