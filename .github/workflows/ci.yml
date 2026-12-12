@@ -5,7 +5,7 @@ permissions:
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci/verify-2235]
   pull_request:
 
 concurrency:
