@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- C: a function that calls `mkstemp()` or `mkdtemp()` stays in C, and `analyze` lists it under
+  clock and random numbers, like Go's `os.CreateTemp()` already did. Each call fills the template's
+  `XXXXXX` with random characters, so no port could match its one recorded case (#2229).
 - Python: a function that takes nothing and calls `tempfile.mkstemp()` or `tempfile.mkdtemp()`
   stays in Python, and `analyze` lists it under clock and random numbers, like Go's
   `os.CreateTemp()` already did. Each call makes a new random name, so no port could match its one

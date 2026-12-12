@@ -790,6 +790,10 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "rand_r(",
             "getentropy(",
             "getrandom(",
+            // Each fills the `XXXXXX` of its template with random characters and makes a new file
+            // or folder under that name, so one recorded case is one name (#2229).
+            "mkstemp(",
+            "mkdtemp(",
         ],
     }
 }
@@ -4117,7 +4121,13 @@ function f(): string {
             )
             .is_some()
         );
-        for call in ["getentropy(&s, sizeof s)", "getrandom(&s, sizeof s, 0)"] {
+        for call in [
+            "getentropy(&s, sizeof s)",
+            "getrandom(&s, sizeof s, 0)",
+            // #2229
+            "mkstemp(name)",
+            "mkdtemp(name)",
+        ] {
             let code = format!(
                 "unsigned int seed(void) {{\n    unsigned int s = 0;\n    {call};\n    return s;\n}}\n"
             );
@@ -4501,6 +4511,12 @@ function f(): string {
                 Lang::C,
                 "seed.c",
                 "unsigned int seed(void) {\n    unsigned int s = 0;\n    getentropy(&s, sizeof s);\n    return s;\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::C,
+                "scratch.c",
+                "int scratch_file(void) {\n    char name[] = \"/tmp/job-XXXXXX\";\n    int fd = mkstemp(name);\n    close(fd);\n    return name[9];\n}\n",
                 Risk::ClockAndRandom,
             ),
             (
