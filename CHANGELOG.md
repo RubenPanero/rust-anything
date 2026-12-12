@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `brief` counts classes as well as functions under `exports`, and lists a class with one method
+  as `1 method` instead of `1 methods` (#2235).
+
 - `rules` and every agent prompt read a hand-written `rust/RULES.md` saved with a byte-order mark
   or as UTF-16 (Notepad, PowerShell 5's `>`), as the other hand-edited files are read. Before, the
   mark hid the first rule and a UTF-16 file read as no rules (#2258).

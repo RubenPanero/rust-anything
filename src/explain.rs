@@ -306,7 +306,7 @@ fn brief(crate_dir: &Path) -> Result<String> {
     }
 
     let port = std::fs::read_to_string(crate_dir.join("src/port.rs")).unwrap_or_default();
-    let _ = writeln!(out, "\nexports ({}):", m.exports.len());
+    let _ = writeln!(out, "\nexports ({}):", m.exports.len() + m.classes.len());
     for f in &m.exports {
         let params: Vec<String> = f
             .params
@@ -344,9 +344,10 @@ fn brief(crate_dir: &Path) -> Result<String> {
         let methods: Vec<&str> = class.methods.iter().map(|f| f.name.as_str()).collect();
         let _ = writeln!(
             out,
-            "  class {} ({} methods: {})   {}:{}",
+            "  class {} ({} method{}: {})   {}:{}",
             class.name,
             methods.len(),
+            if methods.len() == 1 { "" } else { "s" },
             methods.join(", "),
             class.file,
             class.line
@@ -578,23 +579,21 @@ mod tests {
         }
     }
 
+    const TEXT_FUNCTIONS: &str = "export function shoutLoud(s: string, times?: number): string {\n  if (s === '') throw new TypeError('empty')\n  return s.toUpperCase()\n}\nexport function each(f: (x: number) => number): number { return f(1) }\n";
+
     /// A repository with one unit, bridged: the folder to remove and the crate it made.
-    fn bridged(tag: &str) -> (PathBuf, PathBuf) {
+    fn bridged(tag: &str, source: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!("ra-brief-{tag}-{}", std::process::id()));
         let root = dir.join("repo");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("package.json"), "{\"name\":\"p\"}").unwrap();
-        std::fs::write(
-            root.join("src/text.ts"),
-            "export function shoutLoud(s: string, times?: number): string {\n  if (s === '') throw new TypeError('empty')\n  return s.toUpperCase()\n}\nexport function each(f: (x: number) => number): number { return f(1) }\n",
-        )
-        .unwrap();
+        std::fs::write(root.join("src/text.ts"), source).unwrap();
         let crate_dir = dir.join("text-rs");
         rust_anything::bridge::bridge(&rust_anything::bridge::Options {
             root: &root,
             unit: "src/text.ts",
-            kind: Some(rust_anything::bridge::Kind::Napi),
+            kind: None,
             out: Some(crate_dir.clone()),
             name: None,
             force: false,
@@ -610,8 +609,12 @@ mod tests {
 
     #[test]
     fn brief_names_exports_kept_functions_and_the_recording() {
-        let (dir, crate_dir) = bridged("crate with spaces");
+        let (dir, crate_dir) = bridged("crate with spaces", TEXT_FUNCTIONS);
         let before = brief(&crate_dir).unwrap();
+        assert!(
+            before.lines().any(|line| line == "exports (1):"),
+            "{before}"
+        );
         assert!(before.contains("shoutLoud(s: string, times?: number): string   src/text.ts:1"));
         assert!(before.contains("port: pub fn shout_loud("), "{before}");
         assert!(
@@ -643,8 +646,22 @@ mod tests {
     }
 
     #[test]
+    fn brief_counts_a_class_and_names_its_single_method() {
+        let (dir, crate_dir) = bridged(
+            "class",
+            "export class Counter {\n  private n = 0\n  bump(by: number): number { this.n += by; return this.n }\n}\n",
+        );
+        let text = brief(&crate_dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            text.contains("exports (1):\n  class Counter (1 method: bump)"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_case_that_panicked_is_counted_as_a_throw() {
-        let (dir, crate_dir) = bridged("panic");
+        let (dir, crate_dir) = bridged("panic", TEXT_FUNCTIONS);
         std::fs::write(
             crate_dir.join("cases.jsonl"),
             "{\"fn\":\"shoutLoud\",\"args\":[\"a\"],\"ok\":\"A\"}\n{\"fn\":\"shoutLoud\",\"args\":[\"\"],\"panic\":\"empty\"}\n",
